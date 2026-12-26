@@ -13,7 +13,7 @@ import { ApiError } from '../api/errors';
 import type { Config, WaitUntil } from '../env';
 import { getInbox, listInboxes, upsertInbox } from '../db/inboxes';
 import { getThread, listThreads } from '../db/threads';
-import { getMessage, latestMessage, listMessages, listThreadMessages, searchMessages, updateMessage } from '../db/messages';
+import { getMessage, lastReadReceivedAt, latestMessage, listMessages, listThreadMessages, searchMessages, updateMessage } from '../db/messages';
 import { getAttachment, listAttachments, listAttachmentsForMessages } from '../db/attachments';
 import { createWebhook, listWebhooks } from '../db/webhooks';
 import { inboxJson, messageJson, threadJson, webhookJson } from '../api/serialize';
@@ -221,12 +221,12 @@ export function buildMcpServer(env: Env, config: Config, ctx: WaitUntil): McpSer
 		'wait_for_message',
 		{
 			description:
-				'Block up to timeout_seconds (max 25) waiting for a message newer than `since` (defaults to now). Use this instead of polling after triggering an email, e.g. a verification code. Returns { message, timed_out }.',
+				'Block up to timeout_seconds (max 25) waiting for a message newer than `since`. When `since` is omitted it defaults to your last-read message, so a reply that arrived just before you called wait is still returned. Use this instead of polling after triggering an email, e.g. a verification code. Returns { message, timed_out }.',
 			inputSchema: z.object({ inbox_id: inboxIdArg, since: sinceArg, timeout_seconds: z.number().min(1).max(25).optional(), from: z.string().optional(), has_attachment: z.boolean().optional() }),
 		},
 		wrap(async (a) => {
 			const inbox = await requireInbox(db, a.inbox_id);
-			const since = parseSince(a.since) ?? Date.now();
+			const since = parseSince(a.since) ?? (await lastReadReceivedAt(db, inbox.id));
 			const row = await waitForMessage(db, inbox.id, { since, from: a.from, hasAttachment: a.has_attachment }, (a.timeout_seconds ?? 25) * 1000);
 			return row ? { timed_out: false, message: messageJson(row, await listAttachments(db, row.id), { includeBody: true }) } : { timed_out: true, message: null };
 		}),

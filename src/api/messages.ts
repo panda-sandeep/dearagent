@@ -5,7 +5,7 @@ import { parseBody, parseQuery } from './app';
 import { ApiError } from './errors';
 import { composeSchema, forwardSchema, listMessagesQuery, parseSince, replySchema, updateMessageSchema } from './schemas';
 import { requireInbox } from './inboxes';
-import { deleteMessage, getMessage, latestMessage, listMessages, searchMessages, updateMessage, type MessageFilters } from '../db/messages';
+import { deleteMessage, getMessage, lastReadReceivedAt, latestMessage, listMessages, searchMessages, updateMessage, type MessageFilters } from '../db/messages';
 import { deleteR2Keys, getAttachment, listAttachments, listAttachmentsForMessages } from '../db/attachments';
 import { messageJson } from './serialize';
 import { composeMessage, forwardMessage, replyToMessage } from '../email/send';
@@ -101,7 +101,7 @@ export function messageRoutes() {
 		const q = parseQuery(c, listMessagesQuery.extend({ timeout: z.string().optional() }));
 		const timeoutSec = Math.min(Math.max(Number(q.timeout ?? 25) || 25, 1), 25);
 		const filters = filtersFromQuery(q);
-		if (filters.since == null) filters.since = Date.now();
+		if (filters.since == null) filters.since = await lastReadReceivedAt(c.env.DB, inbox.id);
 		const row = await waitForMessage(c.env.DB, inbox.id, filters, timeoutSec * 1000);
 		if (!row) return c.json({ message: null, timed_out: true }, 200);
 		return c.json({ message: await fullMessageJson(c.env.DB, row), timed_out: false });
