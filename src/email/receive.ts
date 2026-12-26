@@ -8,6 +8,7 @@ import type { Mailbox } from '../db/schema';
 import { messageJson } from '../api/serialize';
 import { dispatchEvent } from '../webhooks/deliver';
 import { isAllowedDomain, localPartOf, matchesAddressPattern, normalizeAddress, normalizeMessageId, parseReferences, stripReplyPrefixes, ttlSecondsFromAddress, uniqueMailboxes } from './address';
+import { firstFromAddress, isSenderAllowed, parseSenderAllowlist } from './allowlist';
 import { resolveThread } from './threading';
 
 /** Flatten postal-mime addresses (which may contain groups) into plain mailboxes. */
@@ -57,7 +58,9 @@ export async function ingestEmail(
 	const receivedAt = Date.now();
 
 	const messageIdHeader = normalizeMessageId(parsed.messageId) ?? `<${crypto.randomUUID()}@dearagent.local>`;
-	const duplicate = await findByMessageIdHeader(env.DB, inbox.id, messageIdHeader);
+	// Dedup only against other INBOUND copies, so a self-sent message (whose outbound
+	// copy shares the Message-ID in this same inbox) is not mistaken for a duplicate.
+	const duplicate = await findByMessageIdHeader(env.DB, inbox.id, messageIdHeader, 'inbound');
 	if (duplicate) {
 		return { status: 'duplicate', messageId: duplicate.id, threadId: duplicate.thread_id, inboxId: inbox.id };
 	}
@@ -150,7 +153,7 @@ export async function ingestEmail(
 
 	// Webhook fan-out. Runs after the response when a ctx is available.
 	const fire = async () => {
-		const row = await findByMessageIdHeader(env.DB, inbox.id, messageIdHeader);
+		const row = await findByMessageIdHeader(env.DB, inbox.id, messageIdHeader, 'inbound');
 		if (!row) return;
 		const attachments = await listAttachments(env.DB, row.id);
 		await dispatchEvent(env, config, {
@@ -193,12 +196,26 @@ export async function handleEmail(message: ForwardableEmailMessage, env: Env, ct
 		}
 		return;
 	}
-	if (!config.allowUnknownInbox && !(await getInbox(env.DB, recipient))) {
+	const inbox = await getInbox(env.DB, recipient);
+	if (!config.allowUnknownInbox && !inbox) {
 		message.setReject('No such mailbox');
 		return;
 	}
 
 	const raw = await new Response(message.raw).arrayBuffer();
+
+	// Per-inbox sender allow-list. Only inboxes whose metadata defines `allowed_senders`
+	// or `allowed_domains` are filtered; all other inboxes keep accepting every sender.
+	const allowlist = inbox ? parseSenderAllowlist(inbox.metadata) : null;
+	if (allowlist) {
+		const headerFrom = await firstFromAddress(raw);
+		if (!isSenderAllowed(allowlist, message.from, headerFrom)) {
+			console.log({ event: 'email.rejected_sender', to: recipient, envelope_from: message.from, header_from: headerFrom });
+			message.setReject('Sender not permitted');
+			return;
+		}
+	}
+
 	try {
 		const result = await ingestEmail(env, config, { recipient, envelopeFrom: message.from, raw, ctx });
 		console.log({ event: 'email.ingested', ...result, from: message.from, size: message.rawSize });

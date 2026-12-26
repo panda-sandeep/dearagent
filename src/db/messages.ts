@@ -93,8 +93,20 @@ export async function getMessage(db: D1Database, inboxId: string, messageId: str
 	return db.prepare('SELECT * FROM messages WHERE inbox_id = ? AND id = ?').bind(inboxId, messageId).first<MessageRow>();
 }
 
-export async function findByMessageIdHeader(db: D1Database, inboxId: string, header: string): Promise<MessageRow | null> {
+export async function findByMessageIdHeader(db: D1Database, inboxId: string, header: string, direction?: Direction): Promise<MessageRow | null> {
+	if (direction) {
+		return db
+			.prepare('SELECT * FROM messages WHERE inbox_id = ? AND message_id_header = ? AND direction = ?')
+			.bind(inboxId, header, direction)
+			.first<MessageRow>();
+	}
 	return db.prepare('SELECT * FROM messages WHERE inbox_id = ? AND message_id_header = ?').bind(inboxId, header).first<MessageRow>();
+}
+
+/** Timestamp of the most recent READ message in an inbox, or 0 if none. Default lower bound for wait_for_message so a reply that landed before the wait call is still returned. */
+export async function lastReadReceivedAt(db: D1Database, inboxId: string): Promise<number> {
+	const row = await db.prepare('SELECT MAX(received_at) AS t FROM messages WHERE inbox_id = ? AND read = 1').bind(inboxId).first<{ t: number | null }>();
+	return row?.t ?? 0;
 }
 
 /** Resolve a thread id from any known Message-ID among the candidates (In-Reply-To + References). */

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { api, apiJson, buildEml, ingest, DOMAIN } from './helpers';
+import { api, apiJson, buildEml, ingest, mockEmailBinding, DOMAIN } from './helpers';
 
 const INBOX = `agent@${DOMAIN}`;
 const enc = encodeURIComponent(INBOX);
@@ -182,10 +182,36 @@ describe('messages', () => {
 		expect(body.message.subject).toBe('instant');
 	});
 
-	it('wait times out cleanly', async () => {
-		await ingest(buildEml());
+	it('wait without since returns a message that arrived before the wait call', async () => {
+		await ingest(buildEml({ subject: 'pre-arrived' }));
+		const { body } = await apiJson(`/inboxes/${enc}/messages/wait?timeout=1`);
+		expect(body.timed_out).toBe(false);
+		expect(body.message.subject).toBe('pre-arrived');
+	});
+
+	it('wait times out cleanly when nothing is newer than the last-read message', async () => {
+		const r = await ingest(buildEml());
+		await env.DB.prepare('UPDATE messages SET read = 1 WHERE id = ?').bind(r.messageId).run();
 		const { body } = await apiJson(`/inboxes/${enc}/messages/wait?timeout=1`);
 		expect(body).toEqual({ message: null, timed_out: true });
+	});
+
+	it('keeps both copies of a self-sent message (same Message-ID, opposite directions)', async () => {
+		await apiJson('/inboxes', { method: 'POST', json: { address: INBOX } });
+		const mock = mockEmailBinding();
+		try {
+			const sent = await apiJson(`/inboxes/${enc}/messages`, { method: 'POST', json: { to: INBOX, subject: 'self', text: 'hi' } });
+			expect(sent.status).toBe(201);
+			expect(sent.body.direction).toBe('outbound');
+		} finally {
+			mock.restore();
+		}
+		// The looped-back inbound delivery carries the same Message-ID the send returned.
+		const res = await ingest(buildEml({ from: INBOX, to: INBOX, subject: 'self', messageId: '<out-1@mail.example.com>' }));
+		expect(res.messageId).toBeTruthy();
+		const all = await apiJson(`/inboxes/${enc}/messages`);
+		const dirs = all.body.messages.map((m: any) => m.direction).sort();
+		expect(dirs).toEqual(['inbound', 'outbound']);
 	});
 });
 
